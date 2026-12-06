@@ -1,26 +1,23 @@
-// tools-wintest.mjs — logic tests for THE LAST LIGHT OF TANJUNG SENJA.
-// Runs the pure state machine (game/src/logic.js) with no browser:
-// scripted win on 4 seeds, guards, locked doors, wrong combinations,
-// crank guards, and every hotspot hit at its centre.
-// Usage: node tools-wintest.mjs  ->  "25 passed, 0 failed"
+// tools-wintest.mjs — 25 logic tests for The Last Light of Tanjung Senja.
+// Pure Node: imports game/src/logic.js only. Prints "N passed, 0 failed"
+// and exits non-zero on any failure.
+
 import {
   createGame,
   clickHotspot,
   useItemOn,
   selectItem,
-  goScene,
   askHint,
-  isWon,
   hotspotAt,
-  hotspotById,
+  isWon,
+  progressIndex,
+  scriptedWinActions,
   applyAction,
-  progressStage,
-  hasItem,
-  SCRIPTED_WIN_ACTIONS,
+  HOTSPOTS,
   SQUAWK_LINES,
   HINT_LINES,
-  HOTSPOTS,
-} from './game/src/logic.js';
+  winStatsLine,
+} from "./game/src/logic.js";
 
 let passed = 0;
 let failed = 0;
@@ -30,319 +27,247 @@ function test(name, fn) {
   try {
     fn();
     passed += 1;
-  } catch (err) {
+    console.log("ok   " + name);
+  } catch (e) {
     failed += 1;
-    failures.push(name + ': ' + err.message);
+    failures.push(name + ": " + e.message);
+    console.log("FAIL " + name + " — " + e.message);
   }
 }
 
 function eq(a, b, msg) {
-  if (a !== b) throw new Error(msg + ' (got ' + JSON.stringify(a) + ', want ' + JSON.stringify(b) + ')');
+  if (a !== b) throw new Error(msg + " (got " + JSON.stringify(a) + ", want " + JSON.stringify(b) + ")");
 }
 
 function ok(cond, msg) {
   if (!cond) throw new Error(msg);
 }
 
-function clickId(game, id) {
-  const hs = hotspotById(id);
-  const ev = clickHotspot(game, hs.x + hs.w / 2, hs.y + hs.h / 2);
-  ok(ev, 'click on ' + id + ' should hit');
-  return ev;
+// Reach the lamp room with all three cottage items in hand.
+function lampReady(seed) {
+  const g = createGame(seed);
+  applyAction(g, { type: "click", id: "nailKey" });
+  applyAction(g, { type: "click", id: "toCottage" });
+  applyAction(g, { type: "click", id: "oilShelf" });
+  applyAction(g, { type: "click", id: "clothTable" });
+  applyAction(g, { type: "use", item: "brassKey", id: "drawer" });
+  applyAction(g, { type: "click", id: "drawer" });
+  applyAction(g, { type: "click", id: "toCliff" });
+  applyAction(g, { type: "click", id: "lighthouseDoor" });
+  return g;
 }
 
-// Reach a scene through the front door, the way a player does.
-function reachCottage(game) {
-  clickId(game, 'nailKey');
-  clickId(game, 'toCottage');
-  eq(game.scene, 'cottage', 'should be in the cottage');
+function runScripted(seed) {
+  const g = createGame(seed);
+  for (const a of scriptedWinActions) applyAction(g, a);
+  return g;
 }
 
-function reachLamp(game) {
-  reachCottage(game);
-  clickId(game, 'oilShelf');
-  clickId(game, 'clothTable');
-  useItemOn(game, 'brassKey', 'drawer');
-  clickId(game, 'drawer');
-  clickId(game, 'toCliff');
-  clickId(game, 'lighthouseDoor');
-  eq(game.scene, 'lamp', 'should be in the lamp room');
-}
-
-function runScriptedWin(seed) {
-  const game = createGame(seed);
-  for (const action of SCRIPTED_WIN_ACTIONS) applyAction(game, action);
-  return game;
-}
-
-// 1-4. The scripted win works on four seeds.
-for (const seed of [1, 2, 3, 4]) {
-  test('scripted win on seed ' + seed, () => {
-    const game = runScriptedWin(seed);
-    ok(isWon(game), 'game should be won');
-    eq(game.scene, 'lamp', 'win happens in the lamp room');
-    eq(game.inventory.length, 4, 'all four items collected');
+// 1-4: the canonical 16-action solution wins on four seeds.
+for (const seed of [1, 2, 7, 42]) {
+  test("scripted win on seed " + seed, () => {
+    const g = runScripted(seed);
+    ok(isWon(g), "not won");
+    eq(g.clicks, 16, "clicks");
+    eq(g.hints, 1, "hints");
+    eq(g.inventory.length, 4, "inventory size");
+    eq(winStatsLine(g), "Solved in 16 clicks · 1 hint · Thank you for playing!", "stats line");
+    eq(g.dialogue.text.slice(0, 17), "The crank turns —", "win dialogue");
   });
 }
 
-// 5. The scripted win counts 16 clicks and 1 hint, and ends on the crank line.
-test('scripted win counts 16 clicks and 1 hint', () => {
-  const game = runScriptedWin(1);
-  eq(game.clicks, 16, 'click count');
-  eq(game.hints, 1, 'hint count');
-  eq(
-    game.dialogue.text,
-    'The crank turns — the lens swings round — and the beam EXPLODES across the sea! THE LIGHT IS LIT!',
-    'final dialogue is the crank win line',
-  );
+test("cottage locked without the key", () => {
+  const g = createGame(1);
+  clickHotspot(g, "toCottage");
+  eq(g.scene, "cliff", "scene moved without key");
+  ok(g.dialogue.text.indexOf("locked") !== -1, "no locked line");
 });
 
-// 6. The cottage stays locked without the key.
-test('cottage locked without the key', () => {
-  const game = createGame(1);
-  const ev = clickId(game, 'toCottage');
-  eq(game.scene, 'cliff', 'still on the cliff');
-  ok(ev.text.indexOf('locked') !== -1, 'locked line shown');
-  eq(game.cottageUnlocked, false, 'cottage still locked');
+test("taking the brass key", () => {
+  const g = createGame(1);
+  clickHotspot(g, "nailKey");
+  ok(g.inventory.indexOf("brassKey") !== -1, "key not in inventory");
+  ok(g.keyTaken, "keyTaken flag");
+  eq(g.selected, "brassKey", "key auto-selected");
 });
 
-// 7. The key opens the cottage.
-test('key unlocks the cottage', () => {
-  const game = createGame(1);
-  clickId(game, 'nailKey');
-  ok(hasItem(game, 'brassKey'), 'key in inventory');
-  const ev = clickId(game, 'toCottage');
-  eq(game.scene, 'cottage', 'inside the cottage');
-  eq(game.cottageUnlocked, true, 'cottage unlocked');
-  ok(ev.text.indexOf('The key turns!') === 0, 'unlock line shown');
+test("drawer stays locked on plain click", () => {
+  const g = createGame(1);
+  clickHotspot(g, "nailKey");
+  clickHotspot(g, "toCottage");
+  clickHotspot(g, "drawer");
+  eq(g.drawerOpen, false, "drawer opened without key use");
+  ok(g.dialogue.text.indexOf("Locked") !== -1, "no locked line");
 });
 
-// 8. The drawer is locked until the key is used on it.
-test('drawer locked until the key is used', () => {
-  const game = createGame(1);
-  reachCottage(game);
-  const ev = clickId(game, 'drawer');
-  ok(ev.text.indexOf('Locked.') === 0, 'locked drawer line');
-  eq(game.drawerOpen, false, 'drawer still shut');
+test("drawer unlocks with the key, then gives matches", () => {
+  const g = createGame(1);
+  clickHotspot(g, "nailKey");
+  clickHotspot(g, "toCottage");
+  useItemOn(g, "brassKey", "drawer");
+  ok(g.drawerOpen, "drawer not open");
+  ok(g.dialogue.text.indexOf("Click!") !== -1, "no unlock line");
+  clickHotspot(g, "drawer");
+  ok(g.inventory.indexOf("matches") !== -1, "no matches");
 });
 
-// 9. Key on the drawer opens it; the drawer then gives up its matches.
-test('key opens the drawer, matches inside', () => {
-  const game = createGame(1);
-  reachCottage(game);
-  const ev = useItemOn(game, 'brassKey', 'drawer');
-  eq(game.drawerOpen, true, 'drawer open');
-  ok(ev.text.indexOf('Click!') === 0, 'unlock line');
-  clickId(game, 'drawer');
-  ok(hasItem(game, 'matches'), 'matches taken');
+test("matches on a dry lamp fail with a joke", () => {
+  const g = lampReady(1);
+  useItemOn(g, "matches", "lamp");
+  eq(g.lampLit, false, "dry lamp lit");
+  ok(g.dialogue.text.indexOf("eyebrows") !== -1, "no dry-lamp joke");
 });
 
-// 10. Matches on a dry lamp fail with the eyebrow joke.
-test('matches on a dry lamp fail', () => {
-  const game = createGame(1);
-  reachLamp(game);
-  const ev = useItemOn(game, 'matches', 'lamp');
-  eq(game.lampLit, false, 'lamp stays dark');
-  ok(ev.text.indexOf('burn eyebrows') !== -1, 'dry-lamp joke');
+test("oil can oils the lamp", () => {
+  const g = lampReady(1);
+  useItemOn(g, "oilCan", "lamp");
+  eq(g.lampOiled, true, "not oiled");
+  ok(g.dialogue.text.indexOf("Glug") !== -1, "no oil line");
 });
 
-// 11. Oil first, then matches: the lamp lights.
-test('oil then matches lights the lamp', () => {
-  const game = createGame(1);
-  reachLamp(game);
-  useItemOn(game, 'oilCan', 'lamp');
-  eq(game.lampOiled, true, 'lamp oiled');
-  const ev = useItemOn(game, 'matches', 'lamp');
-  eq(game.lampLit, true, 'lamp lit');
-  ok(ev.text.indexOf('Fwoosh!') === 0, 'ignite line');
+test("matches light an oiled lamp", () => {
+  const g = lampReady(1);
+  useItemOn(g, "oilCan", "lamp");
+  useItemOn(g, "matches", "lamp");
+  eq(g.lampLit, true, "not lit");
+  ok(g.dialogue.text.indexOf("Fwoosh") !== -1, "no ignite line");
 });
 
-// 12. The cloth on a dark lens fails.
-test('cloth on the lens before lighting fails', () => {
-  const game = createGame(1);
-  reachLamp(game);
-  const ev = useItemOn(game, 'lensCloth', 'lens');
-  eq(game.lensClean, false, 'lens stays dirty');
-  ok(ev.text.indexOf('Light the lamp first') !== -1, 'light-first line');
+test("cloth on the lens before lighting fails", () => {
+  const g = lampReady(1);
+  useItemOn(g, "lensCloth", "lens");
+  eq(g.lensClean, false, "lens cleaned before lighting");
+  ok(g.dialogue.text.indexOf("Light the lamp first") !== -1, "no fail line");
 });
 
-// 13. The crank before lighting only squeaks.
-test('crank before lighting fails', () => {
-  const game = createGame(1);
-  reachLamp(game);
-  const ev = clickId(game, 'crank');
-  eq(game.won, false, 'no win yet');
-  ok(ev.text.indexOf('squeaks') !== -1, 'squeak line');
+test("cloth cleans the lens after lighting", () => {
+  const g = lampReady(1);
+  useItemOn(g, "oilCan", "lamp");
+  useItemOn(g, "matches", "lamp");
+  useItemOn(g, "lensCloth", "lens");
+  eq(g.lensClean, true, "not clean");
+  ok(g.dialogue.text.indexOf("gleams") !== -1, "no polish line");
 });
 
-// 14. The crank with a lit but dirty lens refuses to aim.
-test('crank with a dirty lens fails', () => {
-  const game = createGame(1);
-  reachLamp(game);
-  useItemOn(game, 'oilCan', 'lamp');
-  useItemOn(game, 'matches', 'lamp');
-  const ev = clickId(game, 'crank');
-  eq(game.won, false, 'no win yet');
-  ok(ev.text.indexOf('Polish it first') !== -1, 'polish-first line');
+test("crank before lighting fails", () => {
+  const g = lampReady(1);
+  clickHotspot(g, "crank");
+  eq(g.won, false, "won without light");
+  ok(g.dialogue.text.indexOf("squeaks") !== -1, "no crank-fail line");
 });
 
-// 15. Clean the lens, turn the crank: the light is lit.
-test('polish then crank wins', () => {
-  const game = createGame(1);
-  reachLamp(game);
-  useItemOn(game, 'oilCan', 'lamp');
-  useItemOn(game, 'matches', 'lamp');
-  const cleanEv = useItemOn(game, 'lensCloth', 'lens');
-  eq(game.lensClean, true, 'lens clean');
-  ok(cleanEv.text.indexOf('lens gleams') !== -1, 'polish line');
-  clickId(game, 'crank');
-  ok(isWon(game), 'won');
+test("crank with a dirty lit lens fails", () => {
+  const g = lampReady(1);
+  useItemOn(g, "oilCan", "lamp");
+  useItemOn(g, "matches", "lamp");
+  clickHotspot(g, "crank");
+  eq(g.won, false, "won with dirty lens");
+  ok(g.dialogue.text.indexOf("filthy lens") !== -1, "no dirty-lens line");
 });
 
-// 16. A key fed to the seagull gets the rude joke.
-test('wrong combo: key on the seagull', () => {
-  const game = createGame(1);
-  clickId(game, 'nailKey');
-  const ev = useItemOn(game, 'brassKey', 'seagull');
-  ok(ev.text.indexOf('You cannot feed a key to a seagull') === 0, 'seagull joke');
+test("crank with a lit clean lens wins", () => {
+  const g = lampReady(1);
+  useItemOn(g, "oilCan", "lamp");
+  useItemOn(g, "matches", "lamp");
+  useItemOn(g, "lensCloth", "lens");
+  clickHotspot(g, "crank");
+  ok(isWon(g), "not won");
 });
 
-// 17. Anything offered to the cat gets a formal complaint.
-test('wrong combo: oil on the cat', () => {
-  const game = createGame(1);
-  reachCottage(game);
-  clickId(game, 'oilShelf');
-  const ev = useItemOn(game, 'oilCan', 'cat');
-  ok(ev.text.indexOf('formal complaint with her tail') !== -1, 'cat joke');
-  eq(ev.speaker, 'MISO', 'the cat answers');
-});
-
-// 18. The crab is not interested either.
-test('wrong combo: matches on the crab', () => {
-  const game = createGame(1);
-  reachCottage(game);
-  clickId(game, 'oilShelf');
-  clickId(game, 'clothTable');
-  useItemOn(game, 'brassKey', 'drawer');
-  clickId(game, 'drawer');
-  clickId(game, 'toCliff');
-  const ev = useItemOn(game, 'matches', 'crab');
-  ok(ev, 'an event is returned');
-  ok(ev.text.indexOf('crab') !== -1, 'crab answers back');
-});
-
-// 19. Every hotspot answers at its centre.
-test('all 22 hotspots hit at centre', () => {
-  for (const hs of HOTSPOTS) {
-    const game = createGame(1);
-    if (hs.scene === 'cottage') reachCottage(game);
-    if (hs.scene === 'lamp') reachLamp(game);
-    const hit = hotspotAt(game, hs.x + hs.w / 2, hs.y + hs.h / 2);
-    ok(hit && hit.id === hs.id, 'hotspotAt finds ' + hs.id);
-    const ev = clickHotspot(game, hs.x + hs.w / 2, hs.y + hs.h / 2);
-    ok(ev && ev.text && ev.text.length > 0, hs.id + ' answers with a line');
+test("all 22 hotspots hit at their centre", () => {
+  eq(HOTSPOTS.length, 22, "hotspot count");
+  for (const h of HOTSPOTS) {
+    const g = createGame(1);
+    g.scene = h.scene;
+    const cx = h.x + h.w / 2;
+    const cy = h.y + h.h / 2;
+    eq(hotspotAt(g, cx, cy), h.id, "centre miss for " + h.id);
   }
-  eq(HOTSPOTS.length, 22, '22 hotspots in total');
 });
 
-// 20. Squawk's line follows progress through all 8 stages. (Squawk lives
-// on the cliff, so the test walks back out to ask him after each step.)
-test('Squawk is state-aware across 8 stages', () => {
-  const seen = new Set();
-  const game = createGame(1);
-  const askSquawk = () => seen.add(clickId(game, 'seagull').text);
-  askSquawk(); // stage 0: no key
-  clickId(game, 'nailKey');
-  askSquawk(); // stage 1: key, cottage locked
-  clickId(game, 'toCottage');
-  clickId(game, 'toCliff');
-  askSquawk(); // stage 2: cottage open, items missing
-  clickId(game, 'toCottage');
-  clickId(game, 'oilShelf');
-  clickId(game, 'clothTable');
-  useItemOn(game, 'brassKey', 'drawer');
-  clickId(game, 'drawer');
-  clickId(game, 'toCliff');
-  askSquawk(); // stage 3: all items, lamp not oiled
-  clickId(game, 'lighthouseDoor');
-  useItemOn(game, 'oilCan', 'lamp');
-  clickId(game, 'stairsDown');
-  askSquawk(); // stage 4: oiled, not lit
-  clickId(game, 'lighthouseDoor');
-  useItemOn(game, 'matches', 'lamp');
-  clickId(game, 'stairsDown');
-  askSquawk(); // stage 5: lit, lens dirty
-  clickId(game, 'lighthouseDoor');
-  useItemOn(game, 'lensCloth', 'lens');
-  clickId(game, 'stairsDown');
-  askSquawk(); // stage 6: clean, not aimed
-  clickId(game, 'lighthouseDoor');
-  clickId(game, 'crank');
-  clickId(game, 'stairsDown');
-  askSquawk(); // stage 7: won
-  eq(seen.size, 8, '8 distinct Squawk lines');
-  eq(SQUAWK_LINES.length, 8, '8 Squawk lines defined');
+test("hotspotAt returns null outside every hotspot", () => {
+  const g = createGame(1);
+  g.scene = "cliff";
+  eq(hotspotAt(g, 640, 620), null, "false positive on cliff floor");
+  g.scene = "lamp";
+  eq(hotspotAt(g, 640, 620), null, "false positive on lamp floor");
 });
 
-// 21. Hints track progress too, and count as hints.
-test('hints follow progress and count', () => {
-  const game = createGame(1);
-  const first = askHint(game);
-  eq(first.text, HINT_LINES[0], 'first hint is the key hint');
-  eq(game.hints, 1, 'one hint used');
-  clickId(game, 'nailKey');
-  const second = askHint(game);
-  eq(second.text, HINT_LINES[1], 'second hint is the cottage hint');
-  eq(game.clicks, 3, 'hint clicks count (key + 2 hints)');
-  eq(HINT_LINES.length, 8, '8 hint lines defined');
+test("Squawk remembers progress", () => {
+  const fresh = createGame(1);
+  clickHotspot(fresh, "seagull");
+  eq(fresh.dialogue.text, SQUAWK_LINES[0], "no-key line");
+  const won = runScripted(1);
+  won.scene = "cliff";
+  clickHotspot(won, "seagull");
+  eq(won.dialogue.text, SQUAWK_LINES[7], "won line");
+  ok(SQUAWK_LINES[0] !== SQUAWK_LINES[7], "lines identical");
 });
 
-// 22. Inventory selection toggles and rejects what you do not own.
-test('selectItem toggles and guards', () => {
-  const game = createGame(1);
-  eq(selectItem(game, 'oilCan'), null, 'cannot select what you do not own');
-  clickId(game, 'nailKey');
-  eq(selectItem(game, 'brassKey'), 'brassKey', 'key selected');
-  eq(selectItem(game, 'brassKey'), null, 'second tap deselects');
-  eq(selectItem(game, null), null, 'explicit clear');
+test("wrong combination gives a funny line", () => {
+  const g = createGame(1);
+  clickHotspot(g, "nailKey");
+  useItemOn(g, "brassKey", "seagull");
+  ok(g.dialogue.text.indexOf("seagull") !== -1, "no seagull joke");
+  eq(g.won, false, "wrong combo won");
 });
 
-// 23. Travel only goes where the paths go.
-test('goScene guards invalid travel', () => {
-  const game = createGame(1);
-  eq(goScene(game, 'lamp'), true, 'cliff to lamp is a real path');
-  eq(goScene(game, 'cottage'), false, 'lamp to cottage is not a path');
-  eq(game.scene, 'lamp', 'still in the lamp room');
-  eq(goScene(game, 'cliff'), true, 'lamp to cliff works');
-  eq(goScene(game, 'lamp'), true, 'cliff to lamp works again');
+test("cottage pickups work in any order", () => {
+  const g = createGame(1);
+  clickHotspot(g, "nailKey");
+  clickHotspot(g, "toCottage");
+  clickHotspot(g, "clothTable");
+  useItemOn(g, "brassKey", "drawer");
+  clickHotspot(g, "drawer");
+  clickHotspot(g, "oilShelf");
+  eq(g.inventory.length, 4, "parallel pickups failed");
+  eq(progressIndex(g), 3, "progress not at all-items");
 });
 
-// 24. Same seed plus same actions is the same game, twice.
-test('determinism: same seed, same actions, same state', () => {
-  const a = runScriptedWin(7);
-  const b = runScriptedWin(7);
-  eq(JSON.stringify(a), JSON.stringify(b), 'identical end states');
-  const c = createGame(7);
-  const d = createGame(7);
-  eq(JSON.stringify(c), JSON.stringify(d), 'identical fresh states');
+test("navigation across all three scenes", () => {
+  const g = createGame(1);
+  clickHotspot(g, "nailKey");
+  clickHotspot(g, "toCottage");
+  eq(g.scene, "cottage", "not in cottage");
+  clickHotspot(g, "toCliff");
+  eq(g.scene, "cliff", "not back on cliff");
+  clickHotspot(g, "lighthouseDoor");
+  eq(g.scene, "lamp", "not in lamp room");
+  clickHotspot(g, "stairsDown");
+  eq(g.scene, "cliff", "not back down");
 });
 
-// 25. The canonical action list is 16 long, wins, and never loses progress.
-test('scripted actions: 16, winning, no dead ends', () => {
-  eq(SCRIPTED_WIN_ACTIONS.length, 16, '16 scripted actions');
-  const game = createGame(1);
-  let inv = 0;
-  for (const action of SCRIPTED_WIN_ACTIONS) {
-    applyAction(game, action);
-    ok(game.inventory.length >= inv, 'inventory never shrinks');
-    inv = game.inventory.length;
-  }
-  ok(isWon(game), 'scripted actions win');
-  eq(progressStage(game), 7, 'final stage is won');
+test("hints follow progress", () => {
+  const g = createGame(1);
+  const first = askHint(g);
+  eq(first, HINT_LINES[0], "first hint");
+  ok(first.indexOf("key") !== -1, "first hint is not about the key");
+  const won = runScripted(1);
+  const last = askHint(won);
+  eq(last, HINT_LINES[7], "won hint");
+  eq(won.hints, 2, "hint count after win + hint");
 });
 
-console.log(passed + ' passed, ' + failed + ' failed');
-if (failures.length > 0) {
-  for (const f of failures) console.log('FAIL: ' + f);
+test("radio toggles on and off", () => {
+  const g = createGame(1);
+  clickHotspot(g, "nailKey");
+  clickHotspot(g, "toCottage");
+  clickHotspot(g, "radio");
+  eq(g.radioOn, true, "radio did not turn on");
+  ok(g.dialogue.speaker === "RADIO", "radio line speaker");
+  clickHotspot(g, "radio");
+  eq(g.radioOn, false, "radio did not turn off");
+});
+
+test("determinism: same seed, same scripted win, identical state", () => {
+  const a = JSON.stringify(runScripted(5));
+  const b = JSON.stringify(runScripted(5));
+  eq(a, b, "states differ");
+});
+
+console.log("---");
+console.log(passed + " passed, " + failed + " failed");
+if (failed > 0) {
+  for (const f of failures) console.log("FAILED: " + f);
   process.exit(1);
 }

@@ -1,161 +1,145 @@
-// THE LAST LIGHT OF TANJUNG SENJA — synthesized sound only.
-// WebAudio oscillators and filtered noise; no audio files, no network.
-// The wave-noise buffer comes from the seeded generator, so the sound is
-// the same on every run. Everything is guarded: with no audio device the
-// game simply plays silent.
-import { mulberry32 } from './logic.js';
+// game/src/audio.js — WebAudio synth only, no audio files, no network.
+// Every sound is built from oscillators and a seeded noise buffer. All calls
+// are guarded: with no AudioContext (or while muted) they do nothing.
 
-export function createAudio(seed = 1) {
-  return { ctx: null, muted: false, seed, noise: null, waves: null, started: false };
+import { mulberry32 } from "./logic.js";
+
+let actx = null;
+let muted = false;
+let ambient = null;
+
+export function isMuted() {
+  return muted;
 }
 
-function buildNoise(audio) {
-  const len = audio.ctx.sampleRate * 2;
-  const buf = audio.ctx.createBuffer(1, len, audio.ctx.sampleRate);
+export function setMuted(m) {
+  muted = !!m;
+  if (ambient && ambient.gain) ambient.gain.gain.value = muted ? 0 : 0.045;
+  return muted;
+}
+
+export function ensureAudio() {
+  if (typeof window === "undefined") return null;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!actx) {
+    try {
+      actx = new AC();
+    } catch (e) {
+      return null;
+    }
+  }
+  if (actx.state === "suspended") actx.resume();
+  return actx;
+}
+
+function tone(freq, dur, type, vol, delay, slideTo) {
+  if (muted) return;
+  const ac = ensureAudio();
+  if (!ac) return;
+  const t0 = ac.currentTime + (delay || 0);
+  const osc = ac.createOscillator();
+  const gain = ac.createGain();
+  osc.type = type || "sine";
+  osc.frequency.setValueAtTime(freq, t0);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+  gain.gain.setValueAtTime(0.0001, t0);
+  gain.gain.exponentialRampToValueAtTime(vol || 0.12, t0 + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  osc.connect(gain);
+  gain.connect(ac.destination);
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.05);
+}
+
+function noiseBurst(dur, vol, filterFreq) {
+  if (muted) return;
+  const ac = ensureAudio();
+  if (!ac) return;
+  const rand = mulberry32(20261206);
+  const len = Math.floor(ac.sampleRate * dur);
+  const buf = ac.createBuffer(1, len, ac.sampleRate);
   const data = buf.getChannelData(0);
-  const rand = mulberry32(audio.seed);
   for (let i = 0; i < len; i++) data[i] = rand() * 2 - 1;
-  audio.noise = buf;
+  const src = ac.createBufferSource();
+  src.buffer = buf;
+  const filter = ac.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.value = filterFreq || 1200;
+  const gain = ac.createGain();
+  gain.gain.setValueAtTime(vol || 0.2, ac.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + dur);
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(ac.destination);
+  src.start();
 }
 
-// Lazily create the context (only after a user gesture) and the noise buffer.
-export function ensureAudio(audio) {
-  if (audio.ctx) {
-    if (audio.ctx.state === 'suspended') audio.ctx.resume();
-    return true;
-  }
-  try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return false;
-    audio.ctx = new AC();
-    buildNoise(audio);
-    return true;
-  } catch (err) {
-    return false;
-  }
+export function playClick() {
+  tone(660, 0.06, "sine", 0.1);
 }
 
-function tone(audio, freq, dur, type, vol, when, slideTo) {
-  if (!audio.ctx || audio.muted) return;
-  try {
-    const t0 = audio.ctx.currentTime + (when || 0);
-    const osc = audio.ctx.createOscillator();
-    const gain = audio.ctx.createGain();
-    osc.type = type || 'sine';
-    osc.frequency.setValueAtTime(freq, t0);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
-    gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.exponentialRampToValueAtTime(vol || 0.12, t0 + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(gain);
-    gain.connect(audio.ctx.destination);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.05);
-  } catch (err) {
-    // Sound is garnish: never let it break the game.
-  }
+export function playPickup() {
+  tone(880, 0.09, "sine", 0.12);
+  tone(1318, 0.14, "sine", 0.12, 0.08);
 }
 
-function noiseBurst(audio, dur, vol, filterFreq) {
-  if (!audio.ctx || audio.muted || !audio.noise) return;
-  try {
-    const t0 = audio.ctx.currentTime;
-    const src = audio.ctx.createBufferSource();
-    src.buffer = audio.noise;
-    const filter = audio.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = filterFreq || 1200;
-    const gain = audio.ctx.createGain();
-    gain.gain.setValueAtTime(vol || 0.15, t0);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(audio.ctx.destination);
-    src.start(t0);
-    src.stop(t0 + dur + 0.05);
-  } catch (err) {
-    // Sound is garnish: never let it break the game.
-  }
+export function playUnlock() {
+  tone(520, 0.1, "triangle", 0.14);
+  tone(780, 0.16, "triangle", 0.14, 0.09);
 }
 
-// Looped waves for the cliff: filtered noise, swelled slowly.
-export function startWaves(audio) {
-  if (!audio.ctx || audio.muted || audio.waves) return;
-  try {
-    const src = audio.ctx.createBufferSource();
-    src.buffer = audio.noise;
-    src.loop = true;
-    const filter = audio.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 420;
-    const gain = audio.ctx.createGain();
-    gain.gain.value = 0.035;
-    const lfo = audio.ctx.createOscillator();
-    lfo.frequency.value = 0.12;
-    const lfoGain = audio.ctx.createGain();
-    lfoGain.gain.value = 0.02;
-    lfo.connect(lfoGain);
-    lfoGain.connect(gain.gain);
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(audio.ctx.destination);
-    src.start();
-    lfo.start();
-    audio.waves = { src, lfo };
-  } catch (err) {
-    // Sound is garnish: never let it break the game.
-  }
+export function playCaw() {
+  tone(900, 0.09, "square", 0.07);
+  tone(700, 0.12, "square", 0.07, 0.1);
 }
 
-export function stopWaves(audio) {
-  if (!audio.waves) return;
-  try {
-    audio.waves.src.stop();
-    audio.waves.lfo.stop();
-  } catch (err) {
-    // Already stopped.
-  }
-  audio.waves = null;
+export function playMeow() {
+  tone(700, 0.28, "sine", 0.12, 0, 980);
+  tone(980, 0.2, "sine", 0.09, 0.24, 620);
 }
 
-export function setMuted(audio, muted) {
-  audio.muted = !!muted;
-  if (audio.muted) stopWaves(audio);
+export function playIgnite() {
+  noiseBurst(0.35, 0.22, 900);
+  tone(180, 0.3, "sawtooth", 0.08, 0, 90);
 }
 
-// One named sound per game event.
-export function playSound(audio, name) {
-  if (!audio.ctx || audio.muted) return;
-  switch (name) {
-    case 'click':
-      tone(audio, 660, 0.06, 'square', 0.05);
-      break;
-    case 'pickup':
-      tone(audio, 523, 0.1, 'sine', 0.12);
-      tone(audio, 784, 0.14, 'sine', 0.12, 0.08);
-      break;
-    case 'unlock':
-      tone(audio, 392, 0.08, 'triangle', 0.12);
-      tone(audio, 587, 0.12, 'triangle', 0.12, 0.07);
-      break;
-    case 'caw':
-      tone(audio, 880, 0.12, 'sawtooth', 0.07, 0, 520);
-      tone(audio, 880, 0.1, 'sawtooth', 0.06, 0.14, 560);
-      break;
-    case 'meow':
-      tone(audio, 620, 0.22, 'sine', 0.1, 0, 880);
-      break;
-    case 'ignite':
-      noiseBurst(audio, 0.35, 0.2, 2400);
-      tone(audio, 220, 0.3, 'sine', 0.06, 0.05, 110);
-      break;
-    case 'win':
-      tone(audio, 523, 0.16, 'triangle', 0.14);
-      tone(audio, 659, 0.16, 'triangle', 0.14, 0.14);
-      tone(audio, 784, 0.16, 'triangle', 0.14, 0.28);
-      tone(audio, 1047, 0.4, 'triangle', 0.16, 0.42);
-      break;
-    default:
-      break;
+export function playFanfare() {
+  const notes = [523, 659, 784, 1047];
+  for (let i = 0; i < notes.length; i++) {
+    tone(notes[i], 0.22, "triangle", 0.14, i * 0.13);
   }
+  tone(1319, 0.5, "triangle", 0.12, 0.55);
+}
+
+// Looped waves: seeded noise through a low filter, very quiet.
+export function startAmbient() {
+  if (muted) return;
+  const ac = ensureAudio();
+  if (!ac || ambient) return;
+  const rand = mulberry32(777);
+  const len = ac.sampleRate * 2;
+  const buf = ac.createBuffer(1, len, ac.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = rand() * 2 - 1;
+  const src = ac.createBufferSource();
+  src.buffer = buf;
+  src.loop = true;
+  const filter = ac.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.value = 420;
+  const gain = ac.createGain();
+  gain.gain.value = 0.045;
+  const lfo = ac.createOscillator();
+  lfo.frequency.value = 0.11;
+  const lfoGain = ac.createGain();
+  lfoGain.gain.value = 0.02;
+  lfo.connect(lfoGain);
+  lfoGain.connect(gain.gain);
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(ac.destination);
+  src.start();
+  lfo.start();
+  ambient = { src: src, gain: gain, lfo: lfo };
 }

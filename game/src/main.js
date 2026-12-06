@@ -1,206 +1,211 @@
-// THE LAST LIGHT OF TANJUNG SENJA — input, loop, shot presets.
-// Loads the logic and the renderer, runs the frame loop, and exposes the
-// game for the screenshot harness. Shot presets (?shot=1..4) replay fixed
-// action lists, freeze the animation tick, and hold one hover so the gold
-// outline and its label are visible in the screenshot.
+// game/src/main.js — input, game loop and shot presets.
+// Loads as a module from game/index.html. Exposes window.__game and sets
+// window.__shotReady after 3 frames in shot mode (?shot=1..4).
+
 import {
   createGame,
   clickHotspot,
   useItemOn,
   selectItem,
   askHint,
-  applyAction,
-  SCRIPTED_WIN_ACTIONS,
   hotspotAt,
-  hotspotById,
-} from './logic.js';
-import { render, W, H } from './render.js';
-import { createAudio, ensureAudio, playSound, startWaves, setMuted } from './audio.js';
+  applyAction,
+  scriptedWinActions,
+  isWon,
+} from "./logic.js";
+import { drawScene, HINT_BTN, SOUND_BTN, INV_SLOTS } from "./render.js";
+import {
+  ensureAudio,
+  playClick,
+  playPickup,
+  playUnlock,
+  playCaw,
+  playMeow,
+  playIgnite,
+  playFanfare,
+  startAmbient,
+  setMuted,
+  isMuted,
+} from "./audio.js";
 
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
 const params = new URLSearchParams(window.location.search);
-const shotNum = parseInt(params.get('shot') || '0', 10);
-const seed = parseInt(params.get('seed') || '1', 10);
-const isShot = shotNum >= 1 && shotNum <= 4;
+const shotParam = params.get("shot");
+const shotMode = shotParam === "1" || shotParam === "2" || shotParam === "3" || shotParam === "4";
+const shotNum = shotMode ? parseInt(shotParam, 10) : 0;
 
-const canvas = document.getElementById('game');
-canvas.width = W;
-canvas.height = H;
-const ctx = canvas.getContext('2d');
+const state = createGame(20261206);
+window.__game = state;
 
-const game = createGame(Number.isFinite(seed) ? seed : 1);
-const audio = createAudio(game.seed);
-let titleShown = !isShot;
-let hoverId = null;
-let frames = 0;
+// Shot presets: the exact states the four screenshots capture. Each freezes
+// one hover so the gold outline and label tooltip are visible in the shot.
+const SHOT_PRESETS = {
+  1: {
+    hover: "seagull",
+    actions: [
+      { type: "click", id: "nailKey" },
+      { type: "click", id: "toCottage" },
+      { type: "click", id: "oilShelf" },
+      { type: "click", id: "toCliff" },
+      { type: "click", id: "telescope" },
+      { type: "click", id: "seagull" },
+    ],
+  },
+  2: {
+    hover: "cat",
+    actions: [
+      { type: "click", id: "nailKey" },
+      { type: "click", id: "toCottage" },
+      { type: "click", id: "oilShelf" },
+      { type: "click", id: "clothTable" },
+      { type: "use", item: "brassKey", id: "drawer" },
+      { type: "click", id: "drawer" },
+      { type: "click", id: "cat" },
+    ],
+  },
+  3: {
+    hover: "lamp",
+    actions: [
+      { type: "click", id: "nailKey" },
+      { type: "click", id: "toCottage" },
+      { type: "click", id: "oilShelf" },
+      { type: "click", id: "clothTable" },
+      { type: "use", item: "brassKey", id: "drawer" },
+      { type: "click", id: "drawer" },
+      { type: "click", id: "toCliff" },
+      { type: "click", id: "lighthouseDoor" },
+      { type: "use", item: "oilCan", id: "lamp" },
+      { type: "click", id: "lamp" },
+      { type: "select", index: 2 },
+    ],
+  },
+  4: { hover: null, actions: scriptedWinActions },
+};
 
-// --- Shot presets -------------------------------------------------------
-// Each preset replays its action list from a fresh game, then freezes the
-// tick at 240 (a frame where the rain, the lightning and the sea all read)
-// and holds one hover.
-function centerOf(id) {
-  const hs = hotspotById(id);
-  return { x: hs.x + hs.w / 2, y: hs.y + hs.h / 2 };
+if (shotMode) {
+  const preset = SHOT_PRESETS[shotNum];
+  state.started = true;
+  for (const a of preset.actions) applyAction(state, a);
+  state.hover = preset.hover;
+  state.tick = 240;
 }
 
-function applyShotPreset(n) {
-  if (n === 1) {
-    // Cover: cliff, telescope examined, Squawk talked to, key + oil in
-    // the inventory, Squawk's line in the box, seagull hovered.
-    const actions = ['telescope', 'seagull', 'nailKey', 'toCottage', 'oilShelf', 'toCliff', 'seagull'];
-    for (const id of actions) {
-      const p = centerOf(id);
-      clickHotspot(game, p.x, p.y);
-    }
-    hoverId = 'seagull';
-  } else if (n === 2) {
-    // Cottage: oil + cloth + matches taken, drawer open, Miso's second
-    // line in the box, cat hovered.
-    const p1 = centerOf('nailKey');
-    clickHotspot(game, p1.x, p1.y);
-    const p2 = centerOf('toCottage');
-    clickHotspot(game, p2.x, p2.y);
-    const p3 = centerOf('oilShelf');
-    clickHotspot(game, p3.x, p3.y);
-    const p4 = centerOf('clothTable');
-    clickHotspot(game, p4.x, p4.y);
-    useItemOn(game, 'brassKey', 'drawer');
-    const p5 = centerOf('drawer');
-    clickHotspot(game, p5.x, p5.y);
-    const p6 = centerOf('cat');
-    clickHotspot(game, p6.x, p6.y);
-    hoverId = 'cat';
-  } else if (n === 3) {
-    // Lamp room: lamp oiled, oil can selected, "It has oil, but no
-    // flame." in the box, glass chimney with its oil level, lamp hovered.
-    const p1 = centerOf('nailKey');
-    clickHotspot(game, p1.x, p1.y);
-    const p2 = centerOf('toCottage');
-    clickHotspot(game, p2.x, p2.y);
-    const p3 = centerOf('oilShelf');
-    clickHotspot(game, p3.x, p3.y);
-    const p4 = centerOf('clothTable');
-    clickHotspot(game, p4.x, p4.y);
-    useItemOn(game, 'brassKey', 'drawer');
-    const p5 = centerOf('drawer');
-    clickHotspot(game, p5.x, p5.y);
-    const p6 = centerOf('toCliff');
-    clickHotspot(game, p6.x, p6.y);
-    const p7 = centerOf('lighthouseDoor');
-    clickHotspot(game, p7.x, p7.y);
-    useItemOn(game, 'oilCan', 'lamp');
-    const p8 = centerOf('lamp');
-    clickHotspot(game, p8.x, p8.y);
-    selectItem(game, 'oilCan');
-    hoverId = 'lamp';
-  } else if (n === 4) {
-    // The full scripted win: beam sweeping out the window, banner, four
-    // items, the crank line, "Solved in 16 clicks · 1 hint".
-    for (const action of SCRIPTED_WIN_ACTIONS) applyAction(game, action);
-    hoverId = null;
-  }
-  game.tick = 240;
-}
-
-if (isShot) applyShotPreset(shotNum);
-
-// --- Input --------------------------------------------------------------
-function canvasPoint(ev) {
+function pointFromEvent(e) {
   const rect = canvas.getBoundingClientRect();
   return {
-    x: ((ev.clientX - rect.left) / rect.width) * W,
-    y: ((ev.clientY - rect.top) / rect.height) * H,
+    x: ((e.clientX - rect.left) / rect.width) * 1280,
+    y: ((e.clientY - rect.top) / rect.height) * 720,
   };
 }
 
-function playEvent(ev) {
-  if (ev && ev.sound) playSound(audio, ev.sound);
+function inRect(p, r) {
+  return p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
 }
 
-function handleClick(x, y) {
-  // Inventory strip: slots, then the two buttons.
-  if (y >= 636) {
-    for (let i = 0; i < 4; i++) {
-      const sx = 120 + i * 104;
-      if (x >= sx && x < sx + 92 && y >= 652 && y < 716) {
-        const itemId = game.inventory[i];
-        if (itemId) {
-          selectItem(game, itemId);
-          playSound(audio, 'click');
+function soundForAction(before, id) {
+  if (isWon(state)) {
+    playFanfare();
+    return;
+  }
+  if (state.lampLit && !before.lampLit) {
+    playIgnite();
+    return;
+  }
+  if ((state.drawerOpen && !before.drawerOpen) || (state.cottageOpen && !before.cottageOpen)) {
+    playUnlock();
+    return;
+  }
+  if (state.inventory.length > before.inventory.length) {
+    playPickup();
+    return;
+  }
+  if (id === "seagull") playCaw();
+  else if (id === "cat") playMeow();
+  else playClick();
+}
+
+function snapshot(s) {
+  return {
+    lampLit: s.lampLit,
+    drawerOpen: s.drawerOpen,
+    cottageOpen: s.cottageOpen,
+    inventory: s.inventory.slice(),
+  };
+}
+
+canvas.addEventListener("click", (e) => {
+  ensureAudio();
+  if (!state.started) {
+    state.started = true;
+    startAmbient();
+    playClick();
+    return;
+  }
+  const p = pointFromEvent(e);
+  if (p.y >= 636) {
+    if (inRect(p, HINT_BTN)) {
+      askHint(state);
+      playClick();
+      return;
+    }
+    if (inRect(p, SOUND_BTN)) {
+      setMuted(!isMuted());
+      playClick();
+      return;
+    }
+    for (let i = 0; i < INV_SLOTS.length; i++) {
+      if (inRect(p, INV_SLOTS[i])) {
+        const item = state.inventory[i];
+        if (item) {
+          state.selected = state.selected === item ? null : item;
+          playClick();
         }
         return;
       }
     }
-    if (x >= 1030 && x < 1142 && y >= 652 && y < 716) {
-      const ev = askHint(game);
-      playEvent(ev);
-      return;
-    }
-    if (x >= 1156 && x < 1260 && y >= 652 && y < 716) {
-      setMuted(audio, !audio.muted);
-      playSound(audio, 'click');
-      return;
-    }
     return;
   }
-  // Play area: a selected item is used on the hotspot; otherwise a plain click.
-  const hs = hotspotAt(game, x, y);
-  if (!hs) return;
-  if (game.selected) {
-    const itemId = game.selected;
-    const ev = useItemOn(game, itemId, hs.id);
-    game.selected = null;
-    playEvent(ev);
+  const id = hotspotAt(state, p.x, p.y);
+  if (!id) return;
+  const before = snapshot(state);
+  if (state.selected) {
+    const item = state.selected;
+    useItemOn(state, item, id);
+    state.selected = null;
   } else {
-    const ev = clickHotspot(game, x, y);
-    playEvent(ev);
+    clickHotspot(state, id);
   }
-}
-
-canvas.addEventListener('pointerdown', (ev) => {
-  ensureAudio(audio);
-  if (titleShown) {
-    titleShown = false;
-    startWaves(audio);
-    return;
-  }
-  const p = canvasPoint(ev);
-  handleClick(p.x, p.y);
+  soundForAction(before, id);
 });
 
-canvas.addEventListener('pointermove', (ev) => {
-  if (isShot || titleShown) return;
-  const p = canvasPoint(ev);
-  const hs = hotspotAt(game, p.x, p.y);
-  const id = hs ? hs.id : null;
-  if (id !== hoverId) {
-    hoverId = id;
-    canvas.style.cursor = id ? 'pointer' : 'default';
-  }
+canvas.addEventListener("pointermove", (e) => {
+  if (shotMode) return;
+  const p = pointFromEvent(e);
+  state.hover = p.y < 636 ? hotspotAt(state, p.x, p.y) : null;
 });
 
-window.addEventListener('keydown', (ev) => {
-  if (ev.key === 'h' || ev.key === 'H') {
-    if (titleShown) return;
-    ensureAudio(audio);
-    playEvent(askHint(game));
-  } else if (ev.key === 'm' || ev.key === 'M') {
-    setMuted(audio, !audio.muted);
-  } else if (ev.key >= '1' && ev.key <= '4') {
-    const idx = parseInt(ev.key, 10) - 1;
-    const itemId = game.inventory[idx];
-    if (itemId) selectItem(game, itemId);
+document.addEventListener("keydown", (e) => {
+  if (!state.started) return;
+  const k = e.key.toLowerCase();
+  if (k === "h") {
+    askHint(state);
+    playClick();
+  } else if (k === "m") {
+    setMuted(!isMuted());
+    playClick();
+  } else if (k >= "1" && k <= "4") {
+    selectItem(state, parseInt(k, 10));
+    playClick();
   }
 });
 
-// --- Loop ---------------------------------------------------------------
+let frames = 0;
 function frame() {
-  if (!isShot) game.tick += 1;
-  render(ctx, game, { hover: hoverId, title: titleShown, muted: audio.muted });
+  if (!shotMode) state.tick += 1;
+  drawScene(ctx, state);
   frames += 1;
-  if (frames === 3) window.__shotReady = true;
-  window.requestAnimationFrame(frame);
+  if (shotMode && frames >= 3) window.__shotReady = true;
+  requestAnimationFrame(frame);
 }
-
-window.__game = game;
-window.__shotReady = false;
-window.requestAnimationFrame(frame);
+requestAnimationFrame(frame);
