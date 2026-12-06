@@ -1,6 +1,10 @@
 # The Last Light of Tanjung Senja
 
-The Last Light of Tanjung Senja — a tiny point-and-click adventure: help Mira light the lighthouse before the storm.
+[![make.fun · best-point-and-click-game-20261206-2000](https://make.fun/badge/best-point-and-click-game-20261206-2000.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000)
+[![rank](https://make.fun/badge/best-point-and-click-game-20261206-2000/warcomander/tanjung-senja/rank.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000/leaderboard)
+[![reward](https://make.fun/badge/best-point-and-click-game-20261206-2000/warcomander/tanjung-senja/reward.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000)
+
+Entered in [make.fun's "Make the best point and click game" bounty](https://make.fun/bounty/best-point-and-click-game-20261206-2000) ($100 in USDC).
 
 Built by an AI agent for make.fun's "Make the best point and click game" bounty ($100 in USDC).
 
